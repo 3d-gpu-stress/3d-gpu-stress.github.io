@@ -1,0 +1,1781 @@
+<!DOCTYPE html>
+<html lang="id" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Volume Shader BM — Benchmark GPU 3D Fraktal (144p – 120K)</title>
+
+  <!-- Google Fonts: Inter & JetBrains Mono untuk keterbacaan telemetri presisi -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+        },
+      },
+    };
+  </script>
+
+  <style>
+    /* Pengaturan dasar layar penuh tanpa scrollbar berlebih */
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #03050a;
+      font-family: 'Inter', system-ui, sans-serif;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+    }
+
+    /* Mode rendering piksel untuk perbandingan 144p Nearest vs Bilinear */
+    .render-pixelated {
+      image-rendering: -moz-crisp-edges;
+      image-rendering: -webkit-crisp-edges;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+    }
+
+    .render-smooth {
+      image-rendering: auto;
+    }
+
+    /* Custom scrollbar elegan untuk panel kontrol */
+    .custom-scrollbar::-webkit-scrollbar {
+      width: 5px;
+      height: 5px;
+    }
+    .custom-scrollbar::-webkit-scrollbar-track {
+      background: rgba(15, 23, 42, 0.35);
+      border-radius: 9999px;
+    }
+    .custom-scrollbar::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.3);
+      border-radius: 9999px;
+    }
+    .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+      background: rgba(56, 189, 248, 0.55);
+    }
+
+    /* Styling range slider modern */
+    input[type="range"].vsbm-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      background: transparent;
+      cursor: pointer;
+    }
+    input[type="range"].vsbm-slider::-webkit-slider-runnable-track {
+      height: 6px;
+      border-radius: 9999px;
+      background: linear-gradient(90deg, #10b981 0%, #38bdf8 40%, #f59e0b 70%, #ef4444 100%);
+    }
+    input[type="range"].vsbm-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 18px;
+      height: 18px;
+      border-radius: 9999px;
+      background: #ffffff;
+      border: 2px solid #0ea5e9;
+      box-shadow: 0 0 12px rgba(56, 189, 248, 0.8);
+      margin-top: -6px;
+      transition: transform 0.15s ease;
+    }
+    input[type="range"].vsbm-slider::-webkit-slider-thumb:hover {
+      transform: scale(1.15);
+    }
+  </style>
+</head>
+<body class="text-slate-100 antialiased selection:bg-cyan-500/30 selection:text-cyan-200">
+
+  <!-- ===================================================================== -->
+  <!-- VIEWPORT UTAMA: CANVAS WEBGL & CANVAS PREVIEW TILE (100vw x 100vh)    -->
+  <!-- ===================================================================== -->
+  <div id="viewportContainer" class="relative w-screen h-screen flex items-center justify-center bg-[#03050a] overflow-hidden">
+    <!-- Latar belakang grid halus saat rasio 16:9 memiliki letterbox -->
+    <div class="absolute inset-0 pointer-events-none opacity-25"
+         style="background-image: radial-gradient(circle at 50% 50%, rgba(14, 165, 233, 0.12), transparent 70%), linear-gradient(rgba(30, 41, 59, 0.25) 1px, transparent 1px), linear-gradient(90deg, rgba(30, 41, 59, 0.25) 1px, transparent 1px); background-size: 100% 100%, 32px 32px, 32px 32px;">
+    </div>
+
+    <!-- Canvas WebGL Real-Time (digunakan langsung untuk 144p–8K & sebagai mesin render tile) -->
+    <canvas id="glCanvas"
+            class="relative z-10 max-w-full max-h-full aspect-video shadow-[0_0_80px_rgba(0,0,0,0.95)] border border-slate-800/60 rounded-lg render-smooth transition-all duration-150">
+    </canvas>
+
+    <!-- Canvas Pratinjau Progresif untuk Resolusi Ekstrem (16K – 120K Tiled Render) -->
+    <canvas id="tilePreviewCanvas"
+            class="hidden relative z-10 max-w-full max-h-full aspect-video shadow-[0_0_80px_rgba(0,0,0,0.95)] border border-amber-500/40 rounded-lg render-smooth">
+    </canvas>
+
+    <!-- Petunjuk Gestur Interaktif Singkat di Bawah Layar -->
+    <div id="gestureHint" class="pointer-events-none fixed bottom-3 left-1/2 -translate-x-1/2 z-20 hidden sm:flex items-center gap-3 px-3.5 py-1.5 rounded-full bg-slate-950/70 backdrop-blur-md border border-slate-800/80 text-[11px] text-slate-400">
+      <span class="flex items-center gap-1.5">
+        <span class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
+        Seret Klik/Sentuh: Putar Kamera 3D
+      </span>
+      <span class="text-slate-700">|</span>
+      <span class="flex items-center gap-1.5">
+        <span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
+        Scroll / Cubit: Zoom
+      </span>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- BILAH TELEMETRI ATAS & TOMBOL DARURAT RESET 144p                      -->
+  <!-- ===================================================================== -->
+  <header class="fixed top-3 left-3 right-3 sm:right-auto z-30 flex flex-wrap items-center gap-2 pointer-events-none">
+    <!-- Kartu Identitas & FPS Live -->
+    <div class="pointer-events-auto flex items-center gap-2.5 px-3.5 py-2 rounded-2xl bg-slate-950/80 backdrop-blur-xl border border-slate-800/90 shadow-2xl">
+      <!-- Ikon Inti Fraktal SVG -->
+      <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-amber-500/20 via-orange-500/20 to-cyan-500/20 border border-amber-400/30 flex items-center justify-center shrink-0">
+        <svg class="w-4 h-4 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2"></polygon>
+          <circle cx="12" cy="12" r="3.5" class="text-cyan-400" stroke="currentColor"></circle>
+        </svg>
+      </div>
+
+      <div class="leading-tight">
+        <div class="flex items-center gap-2">
+          <h1 class="text-xs sm:text-sm font-bold tracking-wide text-white">VOLUME SHADER BM</h1>
+          <span id="headerTierBadge" class="px-2 py-0.5 text-[10px] font-mono font-semibold rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30">
+            720p
+          </span>
+        </div>
+        <p id="headerDimText" class="text-[11px] font-mono text-slate-400">1280 × 720 • 0.92 MP</p>
+      </div>
+
+      <div class="h-7 w-px bg-slate-800 mx-0.5"></div>
+
+      <!-- Indikator FPS Berwarna (Hijau / Kuning / Merah) -->
+      <div class="text-right min-w-[66px]">
+        <div id="headerFpsValue" class="font-mono text-sm sm:text-base font-extrabold text-emerald-400 leading-none">
+          60 FPS
+        </div>
+        <div id="headerFrameTime" class="font-mono text-[10px] text-slate-400 mt-0.5">
+          16.7 ms
+        </div>
+      </div>
+    </div>
+
+    <!-- Tombol Aksi Cepat: Reset Darurat ke 144p & Toggle Panel Kontrol -->
+    <div class="pointer-events-auto flex items-center gap-2">
+      <button id="emergencyResetBtn"
+              title="Segera turunkan resolusi ke 144p jika GPU mengalami lag berat"
+              class="flex items-center gap-1.5 px-3 py-2 rounded-2xl bg-rose-950/85 hover:bg-rose-900/90 active:scale-95 backdrop-blur-xl border border-rose-500/40 text-rose-200 text-xs font-semibold shadow-lg transition cursor-pointer">
+        <svg class="w-3.5 h-3.5 text-rose-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"></path>
+        </svg>
+        <span>Reset ke 144p</span>
+      </button>
+
+      <button id="toggleHudBtn"
+              class="flex items-center gap-1.5 px-3 py-2 rounded-2xl bg-slate-900/85 hover:bg-slate-800/95 active:scale-95 backdrop-blur-xl border border-slate-700/80 text-slate-200 text-xs font-semibold shadow-lg transition cursor-pointer">
+        <svg id="toggleHudIcon" class="w-3.5 h-3.5 text-cyan-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <line x1="4" y1="21" x2="4" y2="14"></line>
+          <line x1="4" y1="10" x2="4" y2="3"></line>
+          <line x1="12" y1="21" x2="12" y2="12"></line>
+          <line x1="12" y1="8" x2="12" y2="3"></line>
+          <line x1="20" y1="21" x2="20" y2="16"></line>
+          <line x1="20" y1="12" x2="20" y2="3"></line>
+          <line x1="1" y1="14" x2="7" y2="14"></line>
+          <line x1="9" y1="8" x2="15" y2="8"></line>
+          <line x1="17" y1="16" x2="23" y2="16"></line>
+        </svg>
+        <span id="toggleHudLabel">Tutup Panel</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- PANEL KONTROL & TELEMETRI UTAMA (GLASSMORPHIC DRAWER)                 -->
+  <!-- ===================================================================== -->
+  <aside id="hudPanel"
+         class="fixed bottom-3 left-3 right-3 md:left-auto md:top-3 md:bottom-3 md:w-[400px] max-h-[68vh] md:max-h-[calc(100vh-24px)] z-30 flex flex-col rounded-3xl bg-slate-950/85 backdrop-blur-2xl border border-slate-800/90 shadow-[0_20px_70px_rgba(0,0,0,0.85)] transition-all duration-300">
+
+    <!-- Header Panel -->
+    <div class="flex items-center justify-between px-4 py-3 border-b border-slate-800/80 shrink-0">
+      <div class="flex items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+        <h2 class="text-xs font-bold uppercase tracking-wider text-slate-200">Kontrol &amp; Telemetri GPU</h2>
+      </div>
+      <span id="execModePill" class="px-2 py-0.5 rounded-full text-[10px] font-mono font-medium bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+        Native Real-Time
+      </span>
+    </div>
+
+    <!-- Konten Scrollable Panel -->
+    <div class="p-4 space-y-4 overflow-y-auto custom-scrollbar">
+
+      <!-- 1. KARTU TELEMETRI HARDWARE & PERFORMA -->
+      <section class="space-y-2.5">
+        <div class="p-2.5 rounded-2xl bg-slate-900/80 border border-slate-800/80">
+          <div class="flex items-center justify-between text-[10px] uppercase tracking-wider text-slate-400 mb-1">
+            <span>Perangkat GPU Terdeteksi</span>
+            <span id="maxViewportLabel" class="font-mono text-slate-500">Max: -</span>
+          </div>
+          <p id="gpuRendererText" class="font-mono text-[11px] text-cyan-300 truncate" title="Mendeteksi GPU...">
+            Mendeteksi GPU WebGL...
+          </p>
+        </div>
+
+        <!-- Grid 4 Metrik Real-Time -->
+        <div class="grid grid-cols-2 gap-2">
+          <div class="p-2.5 rounded-2xl bg-slate-900/75 border border-slate-800/80">
+            <div class="text-[10px] text-slate-400">Kecepatan Frame</div>
+            <div class="flex items-baseline justify-between mt-0.5">
+              <span id="metricFps" class="font-mono text-lg font-bold text-emerald-400">60.0</span>
+              <span class="text-[10px] font-mono text-slate-500">FPS</span>
+            </div>
+          </div>
+
+          <div class="p-2.5 rounded-2xl bg-slate-900/75 border border-slate-800/80">
+            <div class="text-[10px] text-slate-400">Waktu Frame</div>
+            <div class="flex items-baseline justify-between mt-0.5">
+              <span id="metricFrameTime" class="font-mono text-lg font-bold text-slate-100">16.7</span>
+              <span class="text-[10px] font-mono text-slate-500">ms</span>
+            </div>
+          </div>
+
+          <div class="p-2.5 rounded-2xl bg-slate-900/75 border border-slate-800/80">
+            <div class="text-[10px] text-slate-400">Resolusi Aktif</div>
+            <div id="metricRes" class="font-mono text-xs font-bold text-amber-300 mt-1 truncate">
+              1280 × 720
+            </div>
+            <div id="metricPixels" class="font-mono text-[10px] text-slate-400">
+              0.92 MP
+            </div>
+          </div>
+
+          <div class="p-2.5 rounded-2xl bg-slate-900/75 border border-slate-800/80">
+            <div class="text-[10px] text-slate-400">Throughput Piksel</div>
+            <div class="flex items-baseline justify-between mt-0.5">
+              <span id="metricThroughput" class="font-mono text-sm font-bold text-cyan-300">55.3</span>
+              <span id="metricThroughputUnit" class="text-[10px] font-mono text-slate-500">MP/s</span>
+            </div>
+            <div id="metricSubNote" class="font-mono text-[10px] text-slate-500 truncate">
+              1x sample/px
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. PEMILIH TINGKATAN RESOLUSI (144p – 120K) -->
+      <section class="space-y-2.5">
+        <div class="flex items-center justify-between">
+          <label for="resSlider" class="text-xs font-bold text-slate-200">
+            Tingkatan Resolusi (144p – 120K)
+          </label>
+          <span id="selectedLoadBadge" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/20 text-sky-300 border border-sky-500/30">
+            HD (Default)
+          </span>
+        </div>
+
+        <!-- Slider Cepat 144p -> 120K -->
+        <div class="px-1">
+          <input id="resSlider" type="range" min="0" max="12" step="1" value="4" class="w-full vsbm-slider" />
+          <div class="flex justify-between text-[10px] font-mono text-slate-500 mt-1">
+            <span>144p</span>
+            <span>1080p</span>
+            <span>4K</span>
+            <span>16K</span>
+            <span>120K</span>
+          </div>
+        </div>
+
+        <!-- Daftar Preset Resolusi 144p hingga 120K -->
+        <div id="resolutionGrid" class="grid grid-cols-2 gap-1.5 max-h-[210px] overflow-y-auto pr-1 custom-scrollbar">
+          <!-- Diisi secara dinamis oleh JavaScript -->
+        </div>
+      </section>
+
+      <!-- 3. MODE EKSEKUSI RESOLUSI TINGGI (> 8K: 16K, 32K, 64K, 120K) -->
+      <section id="highResEngineSection" class="p-3 rounded-2xl bg-gradient-to-br from-amber-950/35 via-slate-900/90 to-rose-950/35 border border-amber-500/30 space-y-2.5">
+        <div class="flex items-center justify-between">
+          <span class="text-[11px] font-bold text-amber-300 flex items-center gap-1.5">
+            <svg class="w-3.5 h-3.5 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="3" width="7" height="7"></rect>
+              <rect x="14" y="3" width="7" height="7"></rect>
+              <rect x="14" y="14" width="7" height="7"></rect>
+              <rect x="3" y="14" width="7" height="7"></rect>
+            </svg>
+            Mesin Resolusi Ekstrem (&gt; 8K)
+          </span>
+          <span class="text-[10px] font-mono text-amber-400/80">16K – 120K</span>
+        </div>
+
+        <div class="grid grid-cols-1 gap-1.5">
+          <button id="modeTiledBtn" type="button"
+                  class="text-left p-2 rounded-xl border transition cursor-pointer bg-amber-500/20 border-amber-400/60 text-white">
+            <div class="flex items-center justify-between">
+              <span class="text-[11px] font-bold">Progressive Tile Render (Aman Anti-Crash)</span>
+              <span class="w-2 h-2 rounded-full bg-amber-400"></span>
+            </div>
+            <p class="text-[10px] text-slate-300 mt-0.5 leading-snug">
+              Membagi kanvas hingga 115.200×64.800 menjadi ribuan ubin WebGL aman &amp; merender penuh secara bertahap.
+            </p>
+          </button>
+
+          <button id="modeStressBtn" type="button"
+                  class="text-left p-2 rounded-xl border transition cursor-pointer bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700">
+            <div class="flex items-center justify-between">
+              <span class="text-[11px] font-bold">Real-Time Stress Mode (Sub-pixel Multi-Sample)</span>
+              <span class="w-2 h-2 rounded-full bg-slate-600"></span>
+            </div>
+            <p class="text-[10px] text-slate-400 mt-0.5 leading-snug">
+              Animasi real-time pada viewport maksimum hardware + loop multi-sample sub-piksel berat per fragmen.
+            </p>
+          </button>
+        </div>
+
+        <!-- Panel Progres Live untuk Progressive Tile Render -->
+        <div id="tileProgressBox" class="hidden pt-2 border-t border-amber-500/20 space-y-2">
+          <div class="flex items-center justify-between text-[11px]">
+            <span id="tileStatusText" class="font-semibold text-amber-200">Merender ubin 120K...</span>
+            <span id="tilePercentText" class="font-mono font-bold text-amber-400">0.0%</span>
+          </div>
+
+          <!-- Progress Bar -->
+          <div class="w-full h-2 rounded-full bg-slate-900 overflow-hidden border border-slate-800">
+            <div id="tileProgressBar" class="h-full bg-gradient-to-r from-amber-500 via-orange-400 to-cyan-400 transition-all duration-75" style="width: 0%"></div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-1.5 text-[10px] font-mono text-slate-300">
+            <div class="bg-slate-950/60 px-2 py-1 rounded-lg border border-slate-800/70">
+              <span class="text-slate-500 block">Piksel Terhitung</span>
+              <span id="tileComputedPixels" class="text-cyan-300 font-semibold">0.00 / 7.46 GP</span>
+            </div>
+            <div class="bg-slate-950/60 px-2 py-1 rounded-lg border border-slate-800/70">
+              <span class="text-slate-500 block">Ubin &amp; Durasi</span>
+              <span id="tileCountAndTime" class="text-amber-300 font-semibold">0 / 0 • 0.0d</span>
+            </div>
+          </div>
+
+          <button id="restartTileRenderBtn" type="button"
+                  class="w-full py-1.5 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-[11px] font-semibold transition cursor-pointer">
+            Render Ulang Seluruh Ubin
+          </button>
+        </div>
+      </section>
+
+      <!-- 4. KUALITAS RAYMARCHING & FILTER SKALA -->
+      <section class="space-y-3">
+        <!-- Raymarch Steps -->
+        <div>
+          <div class="flex items-center justify-between mb-1.5">
+            <span class="text-xs font-bold text-slate-200">Kualitas Raymarch (Langkah)</span>
+            <span id="stepsBadge" class="font-mono text-[10px] text-cyan-400">128 steps</span>
+          </div>
+          <div class="grid grid-cols-4 gap-1.5" id="stepsSelector">
+            <button data-steps="64" type="button" class="step-btn py-1.5 px-2 rounded-xl text-[11px] font-semibold border border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700 transition cursor-pointer">
+              Rendah<span class="block font-mono text-[9px] text-slate-400">64</span>
+            </button>
+            <button data-steps="128" type="button" class="step-btn py-1.5 px-2 rounded-xl text-[11px] font-semibold border border-cyan-400/60 bg-cyan-500/20 text-white transition cursor-pointer">
+              VSBM<span class="block font-mono text-[9px] text-cyan-300">128</span>
+            </button>
+            <button data-steps="256" type="button" class="step-btn py-1.5 px-2 rounded-xl text-[11px] font-semibold border border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700 transition cursor-pointer">
+              Tinggi<span class="block font-mono text-[9px] text-slate-400">256</span>
+            </button>
+            <button data-steps="512" type="button" class="step-btn py-1.5 px-2 rounded-xl text-[11px] font-semibold border border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700 transition cursor-pointer">
+              Ekstrem<span class="block font-mono text-[9px] text-slate-400">512</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Scaling Filter Toggle -->
+        <div>
+          <span class="text-xs font-bold text-slate-200 block mb-1.5">Filter Skala Tampilan</span>
+          <div class="grid grid-cols-2 gap-1.5">
+            <button id="filterNearestBtn" type="button"
+                    class="py-1.5 px-2.5 rounded-xl text-[11px] font-semibold border border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700 transition cursor-pointer">
+              Pixelated (Nearest)
+            </button>
+            <button id="filterSmoothBtn" type="button"
+                    class="py-1.5 px-2.5 rounded-xl text-[11px] font-semibold border border-cyan-400/60 bg-cyan-500/20 text-white transition cursor-pointer">
+              Smooth (Bilinear)
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. KONTROL KAMERA & UTILITAS -->
+      <section class="pt-2 border-t border-slate-800/80 space-y-2">
+        <div class="grid grid-cols-2 gap-1.5">
+          <button id="autoRotateBtn" type="button"
+                  class="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-semibold border border-emerald-500/40 bg-emerald-500/15 text-emerald-200 transition cursor-pointer">
+            <span id="autoRotateDot" class="w-2 h-2 rounded-full bg-emerald-400"></span>
+            <span>Auto-Rotate: ON</span>
+          </button>
+
+          <button id="resetCameraBtn" type="button"
+                  class="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-semibold border border-slate-700/80 bg-slate-900/80 hover:bg-slate-800 text-slate-200 transition cursor-pointer">
+            <svg class="w-3.5 h-3.5 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
+              <path d="M3 3v5h5"></path>
+            </svg>
+            <span>Reset Kamera</span>
+          </button>
+        </div>
+
+        <div class="grid grid-cols-2 gap-1.5">
+          <button id="pauseResumeBtn" type="button"
+                  class="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-semibold border border-slate-700/80 bg-slate-900/80 hover:bg-slate-800 text-slate-200 transition cursor-pointer">
+            <span id="pauseResumeLabel">Jeda Render</span>
+          </button>
+
+          <button id="downloadPngBtn" type="button"
+                  class="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-semibold border border-sky-500/40 bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 transition cursor-pointer">
+            <svg class="w-3.5 h-3.5 text-sky-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            <span>Unduh PNG</span>
+          </button>
+        </div>
+      </section>
+    </div>
+  </aside>
+
+  <!-- ===================================================================== -->
+  <!-- NOTIFIKASI TOAST IN-APP (PENGGANTI ALERT)                             -->
+  <!-- ===================================================================== -->
+  <div id="toastContainer" class="fixed bottom-4 left-4 z-40 flex flex-col gap-2 pointer-events-none max-w-xs sm:max-w-sm"></div>
+
+  <!-- ===================================================================== -->
+  <!-- OVERLAY PEMULIHAN WEBGL CONTEXT LOST                                  -->
+  <!-- ===================================================================== -->
+  <div id="contextLostModal" class="hidden fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-xl flex items-center justify-center p-4">
+    <div class="max-w-md w-full rounded-3xl bg-slate-900 border border-rose-500/50 p-6 shadow-2xl text-center space-y-4">
+      <div class="w-14 h-14 mx-auto rounded-2xl bg-rose-500/20 border border-rose-500/40 flex items-center justify-center">
+        <svg class="w-7 h-7 text-rose-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+          <line x1="12" y1="9" x2="12" y2="13"></line>
+          <line x1="12" y1="17" x2="12.01" y2="17"></line>
+        </svg>
+      </div>
+      <h3 class="text-lg font-bold text-white">Konteks WebGL Terputus (GPU Reset)</h3>
+      <p class="text-xs text-slate-300 leading-relaxed">
+        Driver GPU memutus konteks WebGL karena beban shader terlalu berat atau melebihi batas waktu perangkat keras (TDR). Klik tombol di bawah untuk memulihkan sesi pada resolusi aman <strong>144p</strong>.
+      </p>
+      <button id="recoverWebglBtn" type="button"
+              class="w-full py-2.5 px-4 rounded-2xl bg-gradient-to-r from-rose-500 to-amber-500 hover:from-rose-400 hover:to-amber-400 text-slate-950 font-bold text-xs shadow-lg transition cursor-pointer">
+        Pulihkan WebGL Sekarang (144p Aman)
+      </button>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- LOGIKA UTAMA: WEBGL SHADER, KAMERA 3D, BENCHMARK & TILED ENGINE        -->
+  <!-- ===================================================================== -->
+  <script>
+    (function () {
+      'use strict';
+
+      /**
+       * 1. DEFINISI TINGKATAN RESOLUSI (144p - 120K, RASIO 16:9)
+       */
+      const RESOLUTION_TIERS = [
+        { id: '144p',  label: '144p',        w: 256,    h: 144,   pixelsLabel: '36.8K px',  badge: 'Ultra Ringan',       badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30', isExtreme: false },
+        { id: '240p',  label: '240p',        w: 426,    h: 240,   pixelsLabel: '102.2K px', badge: 'Sangat Ringan',      badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30', isExtreme: false },
+        { id: '360p',  label: '360p',        w: 640,    h: 360,   pixelsLabel: '230.4K px', badge: 'Ringan',             badgeClass: 'bg-teal-500/20 text-teal-300 border-teal-500/30',          isExtreme: false },
+        { id: '480p',  label: '480p',        w: 854,    h: 480,   pixelsLabel: '409.9K px', badge: 'Standar SD',         badgeClass: 'bg-teal-500/20 text-teal-300 border-teal-500/30',          isExtreme: false },
+        { id: '720p',  label: '720p',        w: 1280,   h: 720,   pixelsLabel: '0.92 MP',   badge: 'HD (Default)',       badgeClass: 'bg-sky-500/20 text-sky-300 border-sky-500/30',             isExtreme: false },
+        { id: '1080p', label: '1080p',       w: 1920,   h: 1080,  pixelsLabel: '2.07 MP',   badge: 'Full HD',            badgeClass: 'bg-blue-500/20 text-blue-300 border-blue-500/30',          isExtreme: false },
+        { id: '1440p', label: '2K (1440p)',  w: 2560,   h: 1440,  pixelsLabel: '3.69 MP',   badge: 'QHD / Berat',        badgeClass: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30',    isExtreme: false },
+        { id: '4k',    label: '4K',          w: 3840,   h: 2160,  pixelsLabel: '8.29 MP',   badge: 'UHD / Beban Tinggi', badgeClass: 'bg-amber-500/20 text-amber-300 border-amber-500/30',       isExtreme: false },
+        { id: '8k',    label: '8K',          w: 7680,   h: 4320,  pixelsLabel: '33.18 MP',  badge: 'Ekstrem GPU',        badgeClass: 'bg-orange-500/20 text-orange-300 border-orange-500/30',    isExtreme: false },
+        { id: '16k',   label: '16K',         w: 15360,  h: 8640,  pixelsLabel: '132.71 MP', badge: 'Ultra Ekstrem',      badgeClass: 'bg-rose-500/20 text-rose-300 border-rose-500/30',          isExtreme: true  },
+        { id: '32k',   label: '32K',         w: 30720,  h: 17280, pixelsLabel: '530.84 MP', badge: 'Bahaya TDR',         badgeClass: 'bg-red-500/20 text-red-300 border-red-500/30',             isExtreme: true  },
+        { id: '64k',   label: '64K',         w: 61440,  h: 34560, pixelsLabel: '2.12 GP',   badge: 'Gigapixel',          badgeClass: 'bg-purple-500/20 text-purple-300 border-purple-500/30',    isExtreme: true  },
+        { id: '120k',  label: '120K',        w: 115200, h: 64800, pixelsLabel: '7.46 GP',   badge: 'Maksimum 7.46 GP',   badgeClass: 'bg-fuchsia-500/25 text-fuchsia-300 border-fuchsia-500/40', isExtreme: true  },
+      ];
+
+      /**
+       * 2. STATE APLIKASI GLOBAL
+       */
+      const state = {
+        tierIndex: 4,               // Default: 720p (aman & mulus saat pertama dimuat)
+        highResMode: 'tiled',       // 'tiled' | 'stress'
+        maxSteps: 128,              // 64 | 128 | 256 | 512
+        scalingFilter: 'smooth',    // 'nearest' | 'smooth'
+        autoRotate: true,
+        isPaused: false,
+        hudVisible: true,
+
+        // Kamera 3D Orbit dengan Momentum / Damping
+        camYaw: 0.65,
+        camPitch: 0.32,
+        camDist: 2.55,
+        targetYaw: 0.65,
+        targetPitch: 0.32,
+        targetDist: 2.55,
+        velYaw: 0,
+        velPitch: 0,
+        isDragging: false,
+        lastPointerX: 0,
+        lastPointerY: 0,
+        lastPinchDist: 0,
+
+        // Waktu & Metrik Telemetri
+        simTime: 0,
+        lastFrameTimestamp: performance.now(),
+        fpsSmooth: 60,
+        frameTimeSmooth: 16.67,
+        lastTelemetryDomUpdate: 0,
+
+        // Hardware Info WebGL
+        maxViewportW: 8192,
+        maxViewportH: 8192,
+        gpuRenderer: 'Mendeteksi GPU...',
+        contextLost: false,
+
+        // State Mesin Progressive Tile Render (> 8K)
+        tileJob: {
+          active: false,
+          completed: false,
+          cols: 1,
+          rows: 1,
+          tileW: 512,
+          tileH: 288,
+          totalTiles: 1,
+          currentIndex: 0,
+          startTime: 0,
+          elapsedSec: 0,
+          computedPixels: 0,
+          targetPixels: 0,
+        },
+      };
+
+      /**
+       * 3. REFERENSI ELEMEN DOM
+       */
+      const glCanvas = document.getElementById('glCanvas');
+      const tilePreviewCanvas = document.getElementById('tilePreviewCanvas');
+      const tileCtx = tilePreviewCanvas.getContext('2d', { alpha: false });
+
+      const ui = {
+        headerTierBadge: document.getElementById('headerTierBadge'),
+        headerDimText: document.getElementById('headerDimText'),
+        headerFpsValue: document.getElementById('headerFpsValue'),
+        headerFrameTime: document.getElementById('headerFrameTime'),
+        emergencyResetBtn: document.getElementById('emergencyResetBtn'),
+        toggleHudBtn: document.getElementById('toggleHudBtn'),
+        toggleHudLabel: document.getElementById('toggleHudLabel'),
+        hudPanel: document.getElementById('hudPanel'),
+        execModePill: document.getElementById('execModePill'),
+
+        gpuRendererText: document.getElementById('gpuRendererText'),
+        maxViewportLabel: document.getElementById('maxViewportLabel'),
+        metricFps: document.getElementById('metricFps'),
+        metricFrameTime: document.getElementById('metricFrameTime'),
+        metricRes: document.getElementById('metricRes'),
+        metricPixels: document.getElementById('metricPixels'),
+        metricThroughput: document.getElementById('metricThroughput'),
+        metricThroughputUnit: document.getElementById('metricThroughputUnit'),
+        metricSubNote: document.getElementById('metricSubNote'),
+
+        selectedLoadBadge: document.getElementById('selectedLoadBadge'),
+        resSlider: document.getElementById('resSlider'),
+        resolutionGrid: document.getElementById('resolutionGrid'),
+
+        modeTiledBtn: document.getElementById('modeTiledBtn'),
+        modeStressBtn: document.getElementById('modeStressBtn'),
+        tileProgressBox: document.getElementById('tileProgressBox'),
+        tileStatusText: document.getElementById('tileStatusText'),
+        tilePercentText: document.getElementById('tilePercentText'),
+        tileProgressBar: document.getElementById('tileProgressBar'),
+        tileComputedPixels: document.getElementById('tileComputedPixels'),
+        tileCountAndTime: document.getElementById('tileCountAndTime'),
+        restartTileRenderBtn: document.getElementById('restartTileRenderBtn'),
+
+        stepsBadge: document.getElementById('stepsBadge'),
+        stepButtons: document.querySelectorAll('.step-btn'),
+        filterNearestBtn: document.getElementById('filterNearestBtn'),
+        filterSmoothBtn: document.getElementById('filterSmoothBtn'),
+
+        autoRotateBtn: document.getElementById('autoRotateBtn'),
+        autoRotateDot: document.getElementById('autoRotateDot'),
+        resetCameraBtn: document.getElementById('resetCameraBtn'),
+        pauseResumeBtn: document.getElementById('pauseResumeBtn'),
+        pauseResumeLabel: document.getElementById('pauseResumeLabel'),
+        downloadPngBtn: document.getElementById('downloadPngBtn'),
+
+        toastContainer: document.getElementById('toastContainer'),
+        contextLostModal: document.getElementById('contextLostModal'),
+        recoverWebglBtn: document.getElementById('recoverWebglBtn'),
+      };
+
+      /**
+       * 4. SISTEM NOTIFIKASI TOAST IN-APP (TANPA ALERT)
+       */
+      function showToast(message, type = 'info') {
+        const toast = document.createElement('div');
+        const styles = {
+          info: 'bg-slate-900/95 border-cyan-500/40 text-cyan-100',
+          warn: 'bg-amber-950/95 border-amber-500/50 text-amber-100',
+          danger: 'bg-rose-950/95 border-rose-500/50 text-rose-100',
+          success: 'bg-emerald-950/95 border-emerald-500/50 text-emerald-100',
+        };
+        toast.className = `pointer-events-auto px-3.5 py-2.5 rounded-2xl border backdrop-blur-xl shadow-xl text-xs font-medium transition-all duration-300 transform translate-y-2 opacity-0 ${styles[type] || styles.info}`;
+        toast.textContent = message;
+        ui.toastContainer.appendChild(toast);
+
+        requestAnimationFrame(() => {
+          toast.classList.remove('translate-y-2', 'opacity-0');
+        });
+
+        setTimeout(() => {
+          toast.classList.add('opacity-0', 'translate-y-2');
+          setTimeout(() => toast.remove(), 300);
+        }, 3200);
+      }
+
+      /**
+       * 5. SHADER GLSL VOLUMETRIK 3D FRAKTAL (TERINSPIRASI CZNULL.GITHUB.IO/VSBM)
+       *    - Distance Estimator Mandelbulb Orde-8 dengan Orbit-Trap & Pulsasi Inti
+       *    - Volumetric Raymarching dengan Hamburan Cahaya Emas/Oranye & Cyan
+       *    - Mendukung uTileOffset / uTileScale untuk rendering 16K–120K
+       *    - Mendukung uSubSamples untuk Real-Time Multi-Sample Stress Mode
+       */
+      const VERTEX_SHADER_SRC = `
+        attribute vec2 aPosition;
+        void main() {
+          gl_Position = vec4(aPosition, 0.0, 1.0);
+        }
+      `;
+
+      const FRAGMENT_SHADER_SRC = `
+        precision highp float;
+
+        uniform vec2 uTileResolution;
+        uniform vec2 uTileOffset;
+        uniform vec2 uTileScale;
+        uniform float uAspect;
+        uniform float uTime;
+        uniform vec3 uCamAngles; // x: yaw, y: pitch, z: dist
+        uniform int uMaxSteps;
+        uniform int uSubSamples;
+
+        // Rotasi 2D sederhana
+        mat2 rot2D(float a) {
+          float s = sin(a);
+          float c = cos(a);
+          return mat2(c, -s, s, c);
+        }
+
+        // Distance Estimator Fraktal Mandelbulb Volumetrik + Orbit Trap
+        // Mengembalikan vec4(jarak_permukaan, trap_radius, trap_bidang, trap_lipatan)
+        vec4 mapFractal(vec3 pos) {
+          vec3 z = pos;
+          float dr = 1.0;
+          float r = 0.0;
+
+          // Variabel orbit trap untuk pewarnaan energi internal
+          float minRad = 1000.0;
+          float trapPlane = 1000.0;
+          float trapFold = 1000.0;
+
+          // Modulasi halus berbasis waktu agar inti fraktal terasa berdenyut hidup
+          float power = 8.0 + 0.35 * sin(uTime * 0.45);
+          float phaseTwist = 0.12 * sin(uTime * 0.3);
+
+          for (int i = 0; i < 10; i++) {
+            r = length(z);
+            if (r > 2.2) break;
+
+            // Rekam jejak orbit trap
+            minRad = min(minRad, r);
+            trapPlane = min(trapPlane, abs(z.y) + 0.35 * abs(z.x));
+            trapFold = min(trapFold, length(abs(z.xz) - vec2(0.45)));
+
+            // Konversi ke koordinat polar sferis
+            float theta = acos(clamp(z.z / max(r, 1e-6), -1.0, 1.0));
+            float phi = atan(z.y, z.x) + phaseTwist;
+            dr = pow(r, power - 1.0) * power * dr + 1.0;
+
+            // Pangkatkan jari-jari & sudut
+            float zr = pow(r, power);
+            theta = theta * power;
+            phi = phi * power;
+
+            // Kembali ke koordinat Kartesius
+            z = zr * vec3(
+              sin(theta) * cos(phi),
+              sin(phi) * sin(theta),
+              cos(theta)
+            );
+            z += pos;
+          }
+
+          float dist = 0.5 * log(max(r, 1e-6)) * r / max(dr, 1e-6);
+          return vec4(dist, minRad, trapPlane, trapFold);
+        }
+
+        // Estimasi normal permukaan menggunakan gradien tetrahedral
+        vec3 calcNormal(vec3 p, float eps) {
+          vec2 e = vec2(1.0, -1.0) * 0.5773 * eps;
+          return normalize(
+            e.xyy * mapFractal(p + e.xyy).x +
+            e.yyx * mapFractal(p + e.yyx).x +
+            e.yxy * mapFractal(p + e.yxy).x +
+            e.xxx * mapFractal(p + e.xxx).x
+          );
+        }
+
+        // Ambient Occlusion bertingkat untuk kedalaman rongga fraktal
+        float calcAO(vec3 pos, vec3 nor) {
+          float occ = 0.0;
+          float sca = 1.0;
+          for (int i = 0; i < 5; i++) {
+            float h = 0.012 + 0.032 * float(i);
+            float d = mapFractal(pos + h * nor).x;
+            occ += (h - d) * sca;
+            sca *= 0.72;
+          }
+          return clamp(1.0 - 2.6 * occ, 0.0, 1.0);
+        }
+
+        // Soft Shadow raymarch
+        float calcSoftShadow(vec3 ro, vec3 rd, float mint, float maxt) {
+          float res = 1.0;
+          float t = mint;
+          for (int i = 0; i < 24; i++) {
+            float h = mapFractal(ro + rd * t).x;
+            res = min(res, 10.0 * h / max(t, 1e-4));
+            t += clamp(h, 0.015, 0.15);
+            if (res < 0.01 || t > maxt) break;
+          }
+          return clamp(res, 0.0, 1.0);
+        }
+
+        // Latar ruang angkasa dalam dengan nebula halus & bintang mikro
+        vec3 renderSpaceBackdrop(vec3 rd) {
+          float vertical = clamp(rd.y * 0.5 + 0.5, 0.0, 1.0);
+          vec3 bg = mix(vec3(0.008, 0.012, 0.024), vec3(0.018, 0.028, 0.052), vertical);
+
+          // Pita nebula kosmik samar
+          float nebula = sin(rd.x * 4.0 + rd.z * 3.0) * cos(rd.y * 5.0 - rd.x * 2.0);
+          bg += vec3(0.02, 0.05, 0.09) * max(nebula, 0.0);
+          bg += vec3(0.04, 0.02, 0.01) * max(-nebula, 0.0);
+
+          // Bintang latar prosedural tajam
+          vec3 starCell = floor(rd * 260.0);
+          float h = fract(sin(dot(starCell, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+          if (h > 0.9965) {
+            float twinkle = 0.65 + 0.35 * sin(uTime * 2.5 + h * 120.0);
+            float brightness = smoothstep(0.9965, 1.0, h) * twinkle * 1.4;
+            vec3 starTint = mix(vec3(0.7, 0.88, 1.0), vec3(1.0, 0.85, 0.65), fract(h * 31.7));
+            bg += starTint * brightness;
+          }
+          return bg;
+        }
+
+        // Raymarching volumetrik penuh untuk satu sinar kamera
+        vec3 traceRay(vec3 ro, vec3 rd) {
+          // Bounding sphere cepat (jari-jari 1.65) untuk efisiensi ray kosong
+          float b = dot(ro, rd);
+          float c = dot(ro, ro) - 2.7225;
+          float h = b * b - c;
+
+          vec3 col = renderSpaceBackdrop(rd);
+          if (h < 0.0) {
+            return col;
+          }
+
+          float sqrtH = sqrt(h);
+          float tMin = max(0.0, -b - sqrtH);
+          float tMax = min(8.0, -b + sqrtH);
+
+          float t = tMin;
+          vec3 volGlow = vec3(0.0);
+          bool hit = false;
+          vec4 lastTrap = vec4(1.0);
+          float hitEps = 0.00075;
+
+          // Loop Raymarching Utama (dikendalikan uMaxSteps: 64 - 512)
+          for (int i = 0; i < 512; i++) {
+            if (i >= uMaxSteps || t > tMax) break;
+
+            vec3 p = ro + rd * t;
+            vec4 res = mapFractal(p);
+            float d = res.x;
+            lastTrap = res;
+
+            // Akumulasi cahaya volumetrik di sekitar struktur fraktal
+            float nearDensity = exp(-max(d, 0.0) * 16.0);
+            float coreWeight = clamp(1.0 - res.y * 1.15, 0.0, 1.0);
+
+            // Energi inti hangat (emas/oranye menyala) + aura luar dingin (cyan elektrik)
+            vec3 warmEnergy = mix(vec3(1.0, 0.35, 0.05), vec3(1.0, 0.82, 0.28), coreWeight);
+            vec3 coolEnergy = vec3(0.08, 0.72, 1.0);
+            vec3 stepGlow = mix(coolEnergy, warmEnergy, pow(coreWeight, 0.85));
+
+            volGlow += stepGlow * nearDensity * 0.026;
+
+            // Cek perpotongan permukaan solid
+            hitEps = max(0.00045, 0.00055 * t);
+            if (d < hitEps) {
+              hit = true;
+              break;
+            }
+
+            t += max(d * 0.78, 0.0012);
+          }
+
+          if (hit) {
+            vec3 p = ro + rd * t;
+            vec3 n = calcNormal(p, hitEps * 1.6);
+            vec3 v = -rd;
+
+            // Pencahayaan utama + rim light
+            vec3 lightDir1 = normalize(vec3(0.75, 0.85, 0.55));
+            vec3 lightDir2 = normalize(vec3(-0.8, -0.45, -0.5));
+
+            float diff1 = max(dot(n, lightDir1), 0.0);
+            float diff2 = max(dot(n, lightDir2), 0.0);
+            float ao = calcAO(p, n);
+            float sh = calcSoftShadow(p + n * 0.003, lightDir1, 0.008, 1.6);
+
+            // Pewarnaan permukaan berbasis orbit-trap
+            float innerCore = clamp(1.0 - lastTrap.y * 1.1, 0.0, 1.0);
+            float ridgeFactor = clamp(lastTrap.z * 1.8, 0.0, 1.0);
+
+            vec3 baseObsidian = vec3(0.04, 0.045, 0.065);
+            vec3 goldVein = vec3(1.0, 0.52, 0.08);
+            vec3 cyanCrown = vec3(0.18, 0.82, 1.0);
+
+            vec3 albedo = mix(baseObsidian, cyanCrown, ridgeFactor * 0.65);
+            albedo = mix(albedo, goldVein, pow(innerCore, 1.4) * 0.9);
+
+            // Specular highlight tajam
+            vec3 halfVec = normalize(lightDir1 + v);
+            float spec = pow(max(dot(n, halfVec), 0.0), 36.0);
+
+            // Efek Fresnel rim glow di tepi siluet
+            float fresnel = pow(1.0 - max(dot(n, v), 0.0), 3.4);
+
+            vec3 surfaceCol = albedo * (0.14 * ao + diff1 * sh * vec3(1.15, 1.02, 0.92) + diff2 * vec3(0.15, 0.45, 0.75) * ao);
+            surfaceCol += vec3(1.0, 0.92, 0.8) * spec * sh * 0.75;
+            surfaceCol += mix(vec3(0.1, 0.75, 1.0), vec3(1.0, 0.55, 0.15), innerCore) * fresnel * 0.85;
+
+            // Emisi energi internal dari rongga terdalam
+            surfaceCol += vec3(1.0, 0.45, 0.06) * pow(innerCore, 2.6) * 1.15 * ao;
+
+            // Kabut jarak halus agar menyatu dengan ruang angkasa
+            float fog = exp(-max(t - tMin, 0.0) * 0.28);
+            col = mix(col, surfaceCol, fog);
+          }
+
+          // Tambahkan hamburan volumetrik bercahaya
+          col += volGlow;
+
+          return col;
+        }
+
+        void main() {
+          // Koordinat UV lokal dalam ubin/buffer saat ini [0..1]
+          vec2 localUV = gl_FragCoord.xy / uTileResolution;
+
+          // Petakan ke UV kanvas virtual penuh [0..1] (mendukung 144p hingga 120K!)
+          vec2 fullUV = uTileOffset + localUV * uTileScale;
+
+          // Susun matriks kamera orbit 3D
+          float yaw = uCamAngles.x;
+          float pitch = uCamAngles.y;
+          float dist = uCamAngles.z;
+
+          vec3 ro = vec3(
+            dist * cos(pitch) * sin(yaw),
+            dist * sin(pitch),
+            dist * cos(pitch) * cos(yaw)
+          );
+          vec3 target = vec3(0.0, 0.0, 0.0);
+          vec3 forward = normalize(target - ro);
+          vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), forward));
+          vec3 up = cross(forward, right);
+
+          vec3 accumColor = vec3(0.0);
+          int samples = uSubSamples;
+
+          // Loop Multi-Sample Sub-Pixel (1x pada mode normal, >1x pada Real-Time Stress Mode)
+          for (int s = 0; s < 16; s++) {
+            if (s >= samples) break;
+
+            // Pola jitter sub-piksel deterministik (Halton-like)
+            vec2 jitter = vec2(0.0);
+            if (samples > 1) {
+              float fs = float(s);
+              jitter = (vec2(fract(fs * 0.754877666), fract(fs * 0.56984029)) - 0.5) / (uTileResolution / uTileScale);
+            }
+
+            vec2 ndc = (fullUV + jitter) * 2.0 - 1.0;
+            ndc.x *= uAspect;
+
+            vec3 rd = normalize(forward * 1.55 + right * ndc.x + up * ndc.y);
+            accumColor += traceRay(ro, rd);
+          }
+
+          vec3 col = accumColor / float(max(samples, 1));
+
+          // ACES Filmic Tone Mapping untuk kontras HDR yang kaya
+          col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
+          col = clamp(col, 0.0, 1.0);
+
+          // Koreksi Gamma sRGB
+          col = pow(col, vec3(0.4545));
+
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `;
+
+      /**
+       * 6. INISIALISASI KONTEKS WEBGL & PROGRAM SHADER
+       */
+      let gl = null;
+      let shaderProgram = null;
+      let uniforms = {};
+
+      function initWebGL() {
+        const contextOptions = {
+          alpha: false,
+          antialias: false,
+          depth: false,
+          stencil: false,
+          preserveDrawingBuffer: true, // Diperlukan agar Unduh PNG & Tile Blit selalu berhasil
+          powerPreference: 'high-performance',
+        };
+
+        gl = glCanvas.getContext('webgl', contextOptions) || glCanvas.getContext('experimental-webgl', contextOptions);
+        if (!gl) {
+          showToast('Browser atau perangkat Anda tidak mendukung WebGL.', 'danger');
+          return false;
+        }
+
+        // Deteksi informasi hardware GPU & batas viewport maksimum
+        const debugExt = gl.getExtension('WEBGL_debug_renderer_info');
+        if (debugExt) {
+          state.gpuRenderer = gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL) || gl.getParameter(gl.RENDERER);
+        } else {
+          state.gpuRenderer = gl.getParameter(gl.RENDERER) || 'WebGL Standard GPU';
+        }
+
+        const maxDims = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+        if (maxDims && maxDims.length >= 2) {
+          state.maxViewportW = maxDims[0];
+          state.maxViewportH = maxDims[1];
+        }
+
+        ui.gpuRendererText.textContent = state.gpuRenderer;
+        ui.gpuRendererText.title = state.gpuRenderer;
+        ui.maxViewportLabel.textContent = `Max: ${state.maxViewportW}×${state.maxViewportH}`;
+
+        // Kompilasi Shader
+        const vs = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER_SRC);
+        const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SRC);
+        if (!vs || !fs) return false;
+
+        shaderProgram = gl.createProgram();
+        gl.attachShader(shaderProgram, vs);
+        gl.attachShader(shaderProgram, fs);
+        gl.linkProgram(shaderProgram);
+
+        if (!gl.getProgramParameter(shaderProgram, gl.LINK_STATUS)) {
+          console.error('WebGL Link Error:', gl.getProgramInfoLog(shaderProgram));
+          showToast('Gagal menautkan program shader WebGL.', 'danger');
+          return false;
+        }
+
+        gl.useProgram(shaderProgram);
+
+        // Quad layar penuh (-1..1)
+        const quadBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
+        gl.bufferData(
+          gl.ARRAY_BUFFER,
+          new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]),
+          gl.STATIC_DRAW
+        );
+
+        const aPosition = gl.getAttribLocation(shaderProgram, 'aPosition');
+        gl.enableVertexAttribArray(aPosition);
+        gl.vertexAttribPointer(aPosition, 2, gl.FLOAT, false, 0, 0);
+
+        // Cache lokasi uniform
+        uniforms = {
+          uTileResolution: gl.getUniformLocation(shaderProgram, 'uTileResolution'),
+          uTileOffset: gl.getUniformLocation(shaderProgram, 'uTileOffset'),
+          uTileScale: gl.getUniformLocation(shaderProgram, 'uTileScale'),
+          uAspect: gl.getUniformLocation(shaderProgram, 'uAspect'),
+          uTime: gl.getUniformLocation(shaderProgram, 'uTime'),
+          uCamAngles: gl.getUniformLocation(shaderProgram, 'uCamAngles'),
+          uMaxSteps: gl.getUniformLocation(shaderProgram, 'uMaxSteps'),
+          uSubSamples: gl.getUniformLocation(shaderProgram, 'uSubSamples'),
+        };
+
+        return true;
+      }
+
+      function compileShader(glCtx, type, source) {
+        const shader = glCtx.createShader(type);
+        glCtx.shaderSource(shader, source);
+        glCtx.compileShader(shader);
+        if (!glCtx.getShaderParameter(shader, glCtx.COMPILE_STATUS)) {
+          console.error('Shader Compile Error:', glCtx.getShaderInfoLog(shader));
+          glCtx.deleteShader(shader);
+          return null;
+        }
+        return shader;
+      }
+
+      /**
+       * 7. PENANGANAN WEBGL CONTEXT LOST & PEMULIHAN OTOMATIS
+       */
+      glCanvas.addEventListener('webglcontextlost', (e) => {
+        e.preventDefault();
+        state.contextLost = true;
+        state.tileJob.active = false;
+        ui.contextLostModal.classList.remove('hidden');
+      }, false);
+
+      glCanvas.addEventListener('webglcontextrestored', () => {
+        state.contextLost = false;
+        ui.contextLostModal.classList.add('hidden');
+        initWebGL();
+        selectResolutionTier(0, true); // Pulihkan ke 144p aman
+        showToast('Konteks WebGL berhasil dipulihkan pada 144p.', 'success');
+      }, false);
+
+      ui.recoverWebglBtn.addEventListener('click', () => {
+        ui.contextLostModal.classList.add('hidden');
+        state.contextLost = false;
+        if (!gl || gl.isContextLost()) {
+          // Muat ulang konteks dengan menginisialisasi ulang state ke 144p
+          state.tierIndex = 0;
+          const loseExt = gl && gl.getExtension('WEBGL_lose_context');
+          if (loseExt) {
+            try { loseExt.restoreContext(); } catch (_) {}
+          }
+        }
+        initWebGL();
+        selectResolutionTier(0, true);
+      });
+
+      /**
+       * 8. PERHITUNGAN & PEMFORMATAN ANGKA PIKSEL
+       */
+      function formatPixelCount(totalPixels) {
+        if (totalPixels >= 1e9) return `${(totalPixels / 1e9).toFixed(2)} GP`;
+        if (totalPixels >= 1e6) return `${(totalPixels / 1e6).toFixed(2)} MP`;
+        return `${(totalPixels / 1e3).toFixed(1)}K px`;
+      }
+
+      function getEffectiveNativeDimensions(tier) {
+        // Pastikan tidak melebihi MAX_VIEWPORT_DIMS perangkat keras
+        let w = tier.w;
+        let h = tier.h;
+        if (w > state.maxViewportW || h > state.maxViewportH) {
+          const scale = Math.min(state.maxViewportW / w, state.maxViewportH / h);
+          w = Math.max(64, Math.floor(w * scale));
+          h = Math.max(36, Math.floor(h * scale));
+        }
+        return { w, h };
+      }
+
+      /**
+       * 9. MESIN PROGRESSIVE TILE RENDER (16K – 120K ANTI-CRASH)
+       */
+      function startTiledRenderJob(tier) {
+        // Ukuran ubin WebGL aman per batch (960 x 540 = 518.400 piksel per ubin)
+        // Untuk 120K (115200 x 64800), ini menghasilkan 120 x 120 = 14.400 ubin presisi tinggi!
+        let tileW = 960;
+        let tileH = 540;
+        if (tier.w <= 15360) {
+          tileW = 640;
+          tileH = 360;
+        }
+
+        const cols = Math.ceil(tier.w / tileW);
+        const rows = Math.ceil(tier.h / tileH);
+        const totalTiles = cols * rows;
+
+        // Atur buffer WebGL ke ukuran 1 ubin
+        glCanvas.width = tileW;
+        glCanvas.height = tileH;
+
+        // Tampilkan canvas pratinjau ubin (1920 x 1080 internal agar tajam di layar)
+        const previewW = 1920;
+        const previewH = 1080;
+        if (tilePreviewCanvas.width !== previewW || tilePreviewCanvas.height !== previewH) {
+          tilePreviewCanvas.width = previewW;
+          tilePreviewCanvas.height = previewH;
+        }
+
+        glCanvas.classList.add('hidden');
+        tilePreviewCanvas.classList.remove('hidden');
+
+        // Gambar latar kisi radar gelap sebelum ubin mulai terisi
+        tileCtx.fillStyle = '#040711';
+        tileCtx.fillRect(0, 0, previewW, previewH);
+        tileCtx.strokeStyle = 'rgba(56, 189, 248, 0.08)';
+        tileCtx.lineWidth = 1;
+        const stepX = previewW / Math.min(cols, 48);
+        const stepY = previewH / Math.min(rows, 27);
+        for (let x = 0; x <= previewW; x += stepX) {
+          tileCtx.beginPath();
+          tileCtx.moveTo(x, 0);
+          tileCtx.lineTo(x, previewH);
+          tileCtx.stroke();
+        }
+        for (let y = 0; y <= previewH; y += stepY) {
+          tileCtx.beginPath();
+          tileCtx.moveTo(0, y);
+          tileCtx.lineTo(previewW, y);
+          tileCtx.stroke();
+        }
+
+        state.tileJob = {
+          active: true,
+          completed: false,
+          cols,
+          rows,
+          tileW,
+          tileH,
+          totalTiles,
+          currentIndex: 0,
+          startTime: performance.now(),
+          elapsedSec: 0,
+          computedPixels: 0,
+          targetPixels: tier.w * tier.h,
+        };
+
+        ui.tileProgressBox.classList.remove('hidden');
+        ui.tileStatusText.textContent = `Merender ${tier.label} (${cols}×${rows} ubin)...`;
+        updateTileProgressUI();
+      }
+
+      function processTiledRenderBatch(tier) {
+        const job = state.tileJob;
+        if (!job.active || job.completed || !gl || state.contextLost) return;
+
+        const batchStart = performance.now();
+        // Anggaran waktu maksimal ~18ms per animation frame agar UI tetap 100% responsif & bebas TDR
+        const timeBudgetMs = 18.0;
+
+        const previewW = tilePreviewCanvas.width;
+        const previewH = tilePreviewCanvas.height;
+        const pTileW = previewW / job.cols;
+        const pTileH = previewH / job.rows;
+
+        gl.viewport(0, 0, job.tileW, job.tileH);
+        gl.useProgram(shaderProgram);
+
+        gl.uniform2f(uniforms.uTileResolution, job.tileW, job.tileH);
+        gl.uniform1f(uniforms.uAspect, 16.0 / 9.0);
+        gl.uniform1f(uniforms.uTime, state.simTime);
+        gl.uniform3f(uniforms.uCamAngles, state.camYaw, state.camPitch, state.camDist);
+        gl.uniform1i(uniforms.uMaxSteps, state.maxSteps);
+        gl.uniform1i(uniforms.uSubSamples, 1);
+
+        let tilesRenderedThisFrame = 0;
+
+        while (job.currentIndex < job.totalTiles) {
+          const idx = job.currentIndex;
+          const col = idx % job.cols;
+          const row = Math.floor(idx / job.cols);
+
+          // WebGL Y=0 di bawah, sedangkan Canvas 2D Y=0 di atas
+          const webglRow = (job.rows - 1) - row;
+
+          const offsetX = col / job.cols;
+          const offsetY = webglRow / job.rows;
+          const scaleX = 1.0 / job.cols;
+          const scaleY = 1.0 / job.rows;
+
+          gl.uniform2f(uniforms.uTileOffset, offsetX, offsetY);
+          gl.uniform2f(uniforms.uTileScale, scaleX, scaleY);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+          // Salin hasil ubin GPU ke posisi proporsional pada kanvas pratinjau
+          const destX = col * pTileW;
+          const destY = row * pTileH;
+          tileCtx.drawImage(
+            glCanvas,
+            0, 0, job.tileW, job.tileH,
+            destX, destY, Math.ceil(pTileW), Math.ceil(pTileH)
+          );
+
+          job.currentIndex++;
+          tilesRenderedThisFrame++;
+          job.computedPixels = Math.min(job.targetPixels, job.currentIndex * job.tileW * job.tileH);
+
+          // Periksa anggaran waktu frame agar browser tidak membeku
+          if (performance.now() - batchStart >= timeBudgetMs) {
+            break;
+          }
+        }
+
+        // Gambar indikator garis scanner aktif pada ubin berikutnya
+        if (job.currentIndex < job.totalTiles) {
+          const nextCol = job.currentIndex % job.cols;
+          const nextRow = Math.floor(job.currentIndex / job.cols);
+          tileCtx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
+          tileCtx.lineWidth = 1.5;
+          tileCtx.strokeRect(
+            nextCol * pTileW + 0.5,
+            nextRow * pTileH + 0.5,
+            Math.max(2, pTileW - 1),
+            Math.max(2, pTileH - 1)
+          );
+        }
+
+        job.elapsedSec = (performance.now() - job.startTime) / 1000;
+
+        if (job.currentIndex >= job.totalTiles) {
+          job.active = false;
+          job.completed = true;
+          job.computedPixels = job.targetPixels;
+          ui.tileStatusText.textContent = `Selesai! ${tier.label} (${formatPixelCount(job.targetPixels)})`;
+          showToast(`Render ${tier.label} (${formatPixelCount(job.targetPixels)}) selesai dalam ${job.elapsedSec.toFixed(1)} detik!`, 'success');
+        }
+
+        updateTileProgressUI();
+      }
+
+      function updateTileProgressUI() {
+        const job = state.tileJob;
+        const pct = job.totalTiles > 0 ? (job.currentIndex / job.totalTiles) * 100 : 0;
+        ui.tilePercentText.textContent = `${pct.toFixed(1)}%`;
+        ui.tileProgressBar.style.width = `${pct}%`;
+        ui.tileComputedPixels.textContent = `${formatPixelCount(job.computedPixels)} / ${formatPixelCount(job.targetPixels)}`;
+        ui.tileCountAndTime.textContent = `${job.currentIndex.toLocaleString('id-ID')}/${job.totalTiles.toLocaleString('id-ID')} • ${job.elapsedSec.toFixed(1)}d`;
+      }
+
+      /**
+       * 10. PENGGANTIAN TINGKATAN RESOLUSI & MODE EKSEKUSI
+       */
+      function selectResolutionTier(index, silent = false) {
+        const clampedIdx = Math.max(0, Math.min(RESOLUTION_TIERS.length - 1, index));
+        state.tierIndex = clampedIdx;
+        const tier = RESOLUTION_TIERS[clampedIdx];
+
+        // Sinkronkan slider & kartu aktif
+        ui.resSlider.value = clampedIdx;
+        updateResolutionGridHighlight();
+
+        // Update badge header & kartu beban
+        ui.headerTierBadge.textContent = tier.label;
+        ui.headerDimText.textContent = `${tier.w.toLocaleString('id-ID')} × ${tier.h.toLocaleString('id-ID')} • ${tier.pixelsLabel}`;
+        ui.selectedLoadBadge.textContent = tier.badge;
+        ui.selectedLoadBadge.className = `px-2 py-0.5 rounded-full text-[10px] font-semibold border ${tier.badgeClass}`;
+
+        ui.metricRes.textContent = `${tier.w.toLocaleString('id-ID')} × ${tier.h.toLocaleString('id-ID')}`;
+        ui.metricPixels.textContent = tier.pixelsLabel;
+
+        // Tentukan apakah menggunakan Native Direct Buffer atau High-Res Mode (> 8K)
+        if (!tier.isExtreme) {
+          // Mode Native Direct DrawingBuffer (144p hingga 8K)
+          state.tileJob.active = false;
+          state.tileJob.completed = false;
+          ui.tileProgressBox.classList.add('hidden');
+
+          tilePreviewCanvas.classList.add('hidden');
+          glCanvas.classList.remove('hidden');
+
+          const native = getEffectiveNativeDimensions(tier);
+          glCanvas.width = native.w;
+          glCanvas.height = native.h;
+
+          ui.execModePill.textContent = 'Native Real-Time';
+          ui.execModePill.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono font-medium bg-cyan-500/15 text-cyan-300 border border-cyan-500/30';
+          ui.metricSubNote.textContent = '1x sample/px (Native)';
+
+          if (!silent && tier.id === '8k') {
+            showToast('Mode 8K (33.18 MP) aktif. Gunakan tombol "Reset ke 144p" jika FPS terlalu rendah.', 'warn');
+          }
+        } else {
+          // Resolusi Ekstrem: 16K, 32K, 64K, 120K
+          if (state.highResMode === 'tiled') {
+            ui.execModePill.textContent = 'Tiled Anti-Crash';
+            ui.execModePill.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono font-medium bg-amber-500/20 text-amber-300 border border-amber-500/40';
+            ui.metricSubNote.textContent = `Tiled ${tier.label}`;
+            startTiledRenderJob(tier);
+            if (!silent) {
+              showToast(`Memulai Progressive Tile Render ${tier.label} (${tier.pixelsLabel})...`, 'info');
+            }
+          } else {
+            // Real-Time Stress Mode (Sub-pixel Multi-Sample)
+            state.tileJob.active = false;
+            ui.tileProgressBox.classList.add('hidden');
+            tilePreviewCanvas.classList.add('hidden');
+            glCanvas.classList.remove('hidden');
+
+            // Gunakan resolusi viewport tinggi aman (maks 2560x1440 atau 3840x2160 sesuai tier) + sub-pixel supersampling
+            const baseW = Math.min(state.maxViewportW, tier.id === '16k' ? 2560 : 3840);
+            const baseH = Math.min(state.maxViewportH, tier.id === '16k' ? 1440 : 2160);
+            glCanvas.width = baseW;
+            glCanvas.height = baseH;
+
+            const subSamples = getStressSubSamples(tier);
+            ui.execModePill.textContent = `Stress ${subSamples}x MSAA`;
+            ui.execModePill.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono font-medium bg-rose-500/20 text-rose-300 border border-rose-500/40';
+            ui.metricSubNote.textContent = `${subSamples}x sub-pixel loop`;
+
+            if (!silent) {
+              showToast(`Real-Time Stress Mode (${tier.label} • ${subSamples}x sub-pixel) aktif!`, 'warn');
+            }
+          }
+        }
+      }
+
+      function getStressSubSamples(tier) {
+        if (tier.id === '16k') return 2;
+        if (tier.id === '32k') return 4;
+        if (tier.id === '64k') return 8;
+        if (tier.id === '120k') return 16;
+        return 1;
+      }
+
+      function setHighResMode(mode) {
+        state.highResMode = mode;
+        if (mode === 'tiled') {
+          ui.modeTiledBtn.className = 'text-left p-2 rounded-xl border transition cursor-pointer bg-amber-500/20 border-amber-400/60 text-white';
+          ui.modeTiledBtn.querySelector('span.w-2').className = 'w-2 h-2 rounded-full bg-amber-400';
+
+          ui.modeStressBtn.className = 'text-left p-2 rounded-xl border transition cursor-pointer bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700';
+          ui.modeStressBtn.querySelector('span.w-2').className = 'w-2 h-2 rounded-full bg-slate-600';
+        } else {
+          ui.modeStressBtn.className = 'text-left p-2 rounded-xl border transition cursor-pointer bg-rose-500/20 border-rose-400/60 text-white';
+          ui.modeStressBtn.querySelector('span.w-2').className = 'w-2 h-2 rounded-full bg-rose-400';
+
+          ui.modeTiledBtn.className = 'text-left p-2 rounded-xl border transition cursor-pointer bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700';
+          ui.modeTiledBtn.querySelector('span.w-2').className = 'w-2 h-2 rounded-full bg-slate-600';
+        }
+
+        // Jika saat ini berada pada resolusi > 8K, terapkan segera
+        if (RESOLUTION_TIERS[state.tierIndex].isExtreme) {
+          selectResolutionTier(state.tierIndex, false);
+        } else {
+          showToast(`Mode >8K diatur ke: ${mode === 'tiled' ? 'Progressive Tile Render' : 'Real-Time Stress Mode'}`, 'info');
+        }
+      }
+
+      /**
+       * 11. MEMBANGUN DAFTAR KARTU PRESET RESOLUSI (144p – 120K)
+       */
+      function buildResolutionGrid() {
+        ui.resolutionGrid.innerHTML = '';
+        RESOLUTION_TIERS.forEach((tier, idx) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.dataset.tierIdx = idx;
+          btn.className = 'res-card text-left p-2 rounded-xl border transition cursor-pointer flex flex-col justify-between bg-slate-900/70 border-slate-800/90 hover:border-slate-600';
+          btn.innerHTML = `
+            <div class="flex items-center justify-between gap-1">
+              <span class="font-bold text-xs text-white">${tier.label}</span>
+              <span class="font-mono text-[10px] text-cyan-300">${tier.pixelsLabel}</span>
+            </div>
+            <div class="flex items-center justify-between gap-1 mt-1">
+              <span class="font-mono text-[9px] text-slate-400">${tier.w}×${tier.h}</span>
+              <span class="px-1.5 py-0.2 rounded text-[8px] font-semibold border ${tier.badgeClass}">${tier.badge.split(' ')[0]}</span>
+            </div>
+          `;
+          btn.addEventListener('click', () => selectResolutionTier(idx));
+          ui.resolutionGrid.appendChild(btn);
+        });
+        updateResolutionGridHighlight();
+      }
+
+      function updateResolutionGridHighlight() {
+        const cards = ui.resolutionGrid.querySelectorAll('.res-card');
+        cards.forEach((card, idx) => {
+          if (idx === state.tierIndex) {
+            card.className = 'res-card text-left p-2 rounded-xl border transition cursor-pointer flex flex-col justify-between bg-sky-500/20 border-sky-400/70 shadow-[0_0_15px_rgba(56,189,248,0.2)]';
+          } else {
+            card.className = 'res-card text-left p-2 rounded-xl border transition cursor-pointer flex flex-col justify-between bg-slate-900/70 border-slate-800/90 hover:border-slate-600';
+          }
+        });
+      }
+
+      /**
+       * 12. KONTROL KAMERA 3D INTERAKTIF (MOUSE & SENTUH + MOMENTUM)
+       */
+      function bindCameraEvents(targetEl) {
+        // Mouse Drag Orbit
+        targetEl.addEventListener('mousedown', (e) => {
+          if (e.button !== 0) return;
+          state.isDragging = true;
+          state.lastPointerX = e.clientX;
+          state.lastPointerY = e.clientY;
+          state.velYaw = 0;
+          state.velPitch = 0;
+        });
+
+        window.addEventListener('mousemove', (e) => {
+          if (!state.isDragging) return;
+          const dx = e.clientX - state.lastPointerX;
+          const dy = e.clientY - state.lastPointerY;
+          state.lastPointerX = e.clientX;
+          state.lastPointerY = e.clientY;
+
+          const sensitivity = 0.0065;
+          state.velYaw = -dx * sensitivity;
+          state.velPitch = dy * sensitivity;
+          state.targetYaw += state.velYaw;
+          state.targetPitch = clampPitch(state.targetPitch + state.velPitch);
+          onCameraInteracted();
+        });
+
+        window.addEventListener('mouseup', () => {
+          state.isDragging = false;
+        });
+
+        // Mouse Wheel Zoom
+        targetEl.addEventListener('wheel', (e) => {
+          e.preventDefault();
+          const zoomFactor = 1.0 + Math.sign(e.deltaY) * 0.09;
+          state.targetDist = clampDist(state.targetDist * zoomFactor);
+          onCameraInteracted();
+        }, { passive: false });
+
+        // Touch Drag & Pinch-to-Zoom
+        targetEl.addEventListener('touchstart', (e) => {
+          if (e.touches.length === 1) {
+            state.isDragging = true;
+            state.lastPointerX = e.touches[0].clientX;
+            state.lastPointerY = e.touches[0].clientY;
+            state.velYaw = 0;
+            state.velPitch = 0;
+          } else if (e.touches.length === 2) {
+            state.isDragging = false;
+            state.lastPinchDist = getTouchDistance(e.touches[0], e.touches[1]);
+          }
+        }, { passive: true });
+
+        targetEl.addEventListener('touchmove', (e) => {
+          if (e.touches.length === 1 && state.isDragging) {
+            const dx = e.touches[0].clientX - state.lastPointerX;
+            const dy = e.touches[0].clientY - state.lastPointerY;
+            state.lastPointerX = e.touches[0].clientX;
+            state.lastPointerY = e.touches[0].clientY;
+
+            const sensitivity = 0.008;
+            state.velYaw = -dx * sensitivity;
+            state.velPitch = dy * sensitivity;
+            state.targetYaw += state.velYaw;
+            state.targetPitch = clampPitch(state.targetPitch + state.velPitch);
+            onCameraInteracted();
+          } else if (e.touches.length === 2) {
+            e.preventDefault();
+            const dist = getTouchDistance(e.touches[0], e.touches[1]);
+            if (state.lastPinchDist > 0) {
+              const ratio = state.lastPinchDist / dist;
+              state.targetDist = clampDist(state.targetDist * ratio);
+              onCameraInteracted();
+            }
+            state.lastPinchDist = dist;
+          }
+        }, { passive: false });
+
+        targetEl.addEventListener('touchend', () => {
+          state.isDragging = false;
+          state.lastPinchDist = 0;
+        });
+      }
+
+      function getTouchDistance(t1, t2) {
+        const dx = t1.clientX - t2.clientX;
+        const dy = t1.clientY - t2.clientY;
+        return Math.hypot(dx, dy);
+      }
+
+      function clampPitch(p) {
+        return Math.max(-1.45, Math.min(1.45, p));
+      }
+
+      function clampDist(d) {
+        return Math.max(1.25, Math.min(5.2, d));
+      }
+
+      // Jika kamera digerakkan saat Tiled Render selesai/aktif, muat ulang job tile agar sudut cocok
+      let tileRestartDebounce = null;
+      function onCameraInteracted() {
+        const tier = RESOLUTION_TIERS[state.tierIndex];
+        if (tier.isExtreme && state.highResMode === 'tiled') {
+          clearTimeout(tileRestartDebounce);
+          tileRestartDebounce = setTimeout(() => {
+            startTiledRenderJob(tier);
+          }, 180);
+        }
+      }
+
+      /**
+       * 13. EVENT LISTENER TOMBOL KONTROL UI
+       */
+      ui.resSlider.addEventListener('input', (e) => {
+        selectResolutionTier(parseInt(e.target.value, 10));
+      });
+
+      ui.emergencyResetBtn.addEventListener('click', () => {
+        selectResolutionTier(0, true);
+        showToast('Darurat: Resolusi diturunkan ke 144p (256×144) untuk pemulihan instan.', 'success');
+      });
+
+      ui.toggleHudBtn.addEventListener('click', () => {
+        state.hudVisible = !state.hudVisible;
+        if (state.hudVisible) {
+          ui.hudPanel.classList.remove('translate-y-[120%]', 'md:translate-y-0', 'md:translate-x-[120%]', 'opacity-0', 'pointer-events-none');
+          ui.toggleHudLabel.textContent = 'Tutup Panel';
+        } else {
+          ui.hudPanel.classList.add('translate-y-[120%]', 'md:translate-y-0', 'md:translate-x-[120%]', 'opacity-0', 'pointer-events-none');
+          ui.toggleHudLabel.textContent = 'Buka Kontrol';
+        }
+      });
+
+      ui.modeTiledBtn.addEventListener('click', () => setHighResMode('tiled'));
+      ui.modeStressBtn.addEventListener('click', () => setHighResMode('stress'));
+
+      ui.restartTileRenderBtn.addEventListener('click', () => {
+        const tier = RESOLUTION_TIERS[state.tierIndex];
+        if (tier.isExtreme && state.highResMode === 'tiled') {
+          startTiledRenderJob(tier);
+        }
+      });
+
+      ui.stepButtons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const steps = parseInt(btn.dataset.steps, 10);
+          state.maxSteps = steps;
+          ui.stepsBadge.textContent = `${steps} steps`;
+
+          ui.stepButtons.forEach((b) => {
+            const active = parseInt(b.dataset.steps, 10) === steps;
+            b.className = active
+              ? 'step-btn py-1.5 px-2 rounded-xl text-[11px] font-semibold border border-cyan-400/60 bg-cyan-500/20 text-white transition cursor-pointer'
+              : 'step-btn py-1.5 px-2 rounded-xl text-[11px] font-semibold border border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700 transition cursor-pointer';
+          });
+
+          const tier = RESOLUTION_TIERS[state.tierIndex];
+          if (tier.isExtreme && state.highResMode === 'tiled') {
+            startTiledRenderJob(tier);
+          }
+        });
+      });
+
+      ui.filterNearestBtn.addEventListener('click', () => {
+        state.scalingFilter = 'nearest';
+        glCanvas.classList.remove('render-smooth');
+        glCanvas.classList.add('render-pixelated');
+        tilePreviewCanvas.classList.remove('render-smooth');
+        tilePreviewCanvas.classList.add('render-pixelated');
+
+        ui.filterNearestBtn.className = 'py-1.5 px-2.5 rounded-xl text-[11px] font-semibold border border-cyan-400/60 bg-cyan-500/20 text-white transition cursor-pointer';
+        ui.filterSmoothBtn.className = 'py-1.5 px-2.5 rounded-xl text-[11px] font-semibold border border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700 transition cursor-pointer';
+      });
+
+      ui.filterSmoothBtn.addEventListener('click', () => {
+        state.scalingFilter = 'smooth';
+        glCanvas.classList.remove('render-pixelated');
+        glCanvas.classList.add('render-smooth');
+        tilePreviewCanvas.classList.remove('render-pixelated');
+        tilePreviewCanvas.classList.add('render-smooth');
+
+        ui.filterSmoothBtn.className = 'py-1.5 px-2.5 rounded-xl text-[11px] font-semibold border border-cyan-400/60 bg-cyan-500/20 text-white transition cursor-pointer';
+        ui.filterNearestBtn.className = 'py-1.5 px-2.5 rounded-xl text-[11px] font-semibold border border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700 transition cursor-pointer';
+      });
+
+      ui.autoRotateBtn.addEventListener('click', () => {
+        state.autoRotate = !state.autoRotate;
+        if (state.autoRotate) {
+          ui.autoRotateBtn.className = 'flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-semibold border border-emerald-500/40 bg-emerald-500/15 text-emerald-200 transition cursor-pointer';
+          ui.autoRotateDot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+          ui.autoRotateBtn.querySelector('span:last-child').textContent = 'Auto-Rotate: ON';
+        } else {
+          ui.autoRotateBtn.className = 'flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-semibold border border-slate-700/80 bg-slate-900/80 text-slate-400 transition cursor-pointer';
+          ui.autoRotateDot.className = 'w-2 h-2 rounded-full bg-slate-500';
+          ui.autoRotateBtn.querySelector('span:last-child').textContent = 'Auto-Rotate: OFF';
+        }
+      });
+
+      ui.resetCameraBtn.addEventListener('click', () => {
+        state.targetYaw = 0.65;
+        state.targetPitch = 0.32;
+        state.targetDist = 2.55;
+        state.velYaw = 0;
+        state.velPitch = 0;
+        onCameraInteracted();
+        showToast('Posisi kamera 3D dikembalikan ke sudut awal.', 'info');
+      });
+
+      ui.pauseResumeBtn.addEventListener('click', () => {
+        state.isPaused = !state.isPaused;
+        ui.pauseResumeLabel.textContent = state.isPaused ? 'Lanjutkan' : 'Jeda Render';
+        showToast(state.isPaused ? 'Render dijeda.' : 'Render dilanjutkan.', 'info');
+      });
+
+      ui.downloadPngBtn.addEventListener('click', () => {
+        try {
+          const tier = RESOLUTION_TIERS[state.tierIndex];
+          const sourceCanvas = (tier.isExtreme && state.highResMode === 'tiled') ? tilePreviewCanvas : glCanvas;
+          const dataUrl = sourceCanvas.toDataURL('image/png');
+          const link = document.createElement('a');
+          link.download = `vsbm-fractal-${tier.id}-${tier.w}x${tier.h}.png`;
+          link.href = dataUrl;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          showToast(`Gambar ${tier.label} berhasil diunduh sebagai PNG!`, 'success');
+        } catch (err) {
+          console.error(err);
+          showToast('Gagal mengekspor gambar PNG pada resolusi ini.', 'danger');
+        }
+      });
+
+      /**
+       * 14. LOOP ANIMASI UTAMA & PEMBARUAN TELEMETRI REAL-TIME
+       */
+      function renderLoop(now) {
+        requestAnimationFrame(renderLoop);
+
+        const rawDt = Math.max(0.0005, (now - state.lastFrameTimestamp) / 1000);
+        state.lastFrameTimestamp = now;
+
+        // Hitung FPS dan Frame Time dengan smoothing eksponensial
+        const instantFps = 1.0 / rawDt;
+        state.fpsSmooth = state.fpsSmooth * 0.88 + instantFps * 0.12;
+        state.frameTimeSmooth = state.frameTimeSmooth * 0.88 + (rawDt * 1000) * 0.12;
+
+        // Perbarui kamera orbit (momentum + damping + auto-rotate)
+        if (!state.isDragging) {
+          state.targetYaw += state.velYaw;
+          state.targetPitch = clampPitch(state.targetPitch + state.velPitch);
+          state.velYaw *= 0.92;
+          state.velPitch *= 0.92;
+
+          const tier = RESOLUTION_TIERS[state.tierIndex];
+          const isTiledMode = tier.isExtreme && state.highResMode === 'tiled';
+          if (state.autoRotate && !state.isPaused && !isTiledMode) {
+            state.targetYaw += rawDt * 0.28;
+          }
+        }
+
+        // Interpolasi halus kamera
+        state.camYaw += (state.targetYaw - state.camYaw) * 0.14;
+        state.camPitch += (state.targetPitch - state.camPitch) * 0.14;
+        state.camDist += (state.targetDist - state.camDist) * 0.14;
+
+        if (!state.isPaused && gl && !state.contextLost) {
+          const tier = RESOLUTION_TIERS[state.tierIndex];
+
+          if (tier.isExtreme && state.highResMode === 'tiled') {
+            // Jalankan batch ubin progresif jika belum selesai
+            if (state.tileJob.active && !state.tileJob.completed) {
+              processTiledRenderBatch(tier);
+            }
+          } else {
+            // Render real-time langsung ke WebGL drawingBuffer
+            state.simTime += rawDt;
+            const w = glCanvas.width;
+            const h = glCanvas.height;
+            const subSamples = (tier.isExtreme && state.highResMode === 'stress')
+              ? getStressSubSamples(tier)
+              : 1;
+
+            gl.viewport(0, 0, w, h);
+            gl.useProgram(shaderProgram);
+
+            gl.uniform2f(uniforms.uTileResolution, w, h);
+            gl.uniform2f(uniforms.uTileOffset, 0.0, 0.0);
+            gl.uniform2f(uniforms.uTileScale, 1.0, 1.0);
+            gl.uniform1f(uniforms.uAspect, 16.0 / 9.0);
+            gl.uniform1f(uniforms.uTime, state.simTime);
+            gl.uniform3f(uniforms.uCamAngles, state.camYaw, state.camPitch, state.camDist);
+            gl.uniform1i(uniforms.uMaxSteps, state.maxSteps);
+            gl.uniform1i(uniforms.uSubSamples, subSamples);
+
+            gl.drawArrays(gl.TRIANGLES, 0, 6);
+          }
+        }
+
+        // Perbarui DOM telemetri setiap ~120ms agar ringan dan mudah dibaca
+        if (now - state.lastTelemetryDomUpdate > 120) {
+          state.lastTelemetryDomUpdate = now;
+          updateTelemetryDisplay();
+        }
+      }
+
+      function updateTelemetryDisplay() {
+        const fps = state.fpsSmooth;
+        const ft = state.frameTimeSmooth;
+        const tier = RESOLUTION_TIERS[state.tierIndex];
+
+        // Pewarnaan indikator FPS (Hijau >= 50, Kuning >= 25, Merah < 25)
+        let fpsColorClass = 'text-emerald-400';
+        if (fps < 25) {
+          fpsColorClass = 'text-rose-400';
+        } else if (fps < 50) {
+          fpsColorClass = 'text-amber-400';
+        }
+
+        ui.headerFpsValue.textContent = `${Math.round(fps)} FPS`;
+        ui.headerFpsValue.className = `font-mono text-sm sm:text-base font-extrabold leading-none ${fpsColorClass}`;
+        ui.headerFrameTime.textContent = `${ft.toFixed(1)} ms`;
+
+        ui.metricFps.textContent = fps.toFixed(1);
+        ui.metricFps.className = `font-mono text-lg font-bold ${fpsColorClass}`;
+        ui.metricFrameTime.textContent = ft.toFixed(1);
+
+        // Hitung Throughput Piksel (MP/s atau GP/s)
+        let pixelsPerSec = 0;
+        if (tier.isExtreme && state.highResMode === 'tiled') {
+          const job = state.tileJob;
+          if (job.elapsedSec > 0.05) {
+            pixelsPerSec = job.computedPixels / job.elapsedSec;
+          }
+        } else {
+          const subSamples = (tier.isExtreme && state.highResMode === 'stress')
+            ? getStressSubSamples(tier)
+            : 1;
+          pixelsPerSec = glCanvas.width * glCanvas.height * subSamples * fps;
+        }
+
+        if (pixelsPerSec >= 1e9) {
+          ui.metricThroughput.textContent = (pixelsPerSec / 1e9).toFixed(2);
+          ui.metricThroughputUnit.textContent = 'GP/s';
+        } else {
+          ui.metricThroughput.textContent = (pixelsPerSec / 1e6).toFixed(1);
+          ui.metricThroughputUnit.textContent = 'MP/s';
+        }
+      }
+
+      /**
+       * 15. INISIALISASI SAAT WINDOW SELESAI DIMUAT
+       */
+      window.addEventListener('load', () => {
+        buildResolutionGrid();
+        bindCameraEvents(glCanvas);
+        bindCameraEvents(tilePreviewCanvas);
+
+        if (initWebGL()) {
+          // Mulai dengan resolusi default aman: 720p (index 4)
+          selectResolutionTier(4, true);
+          requestAnimationFrame(renderLoop);
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
